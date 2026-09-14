@@ -1,0 +1,103 @@
+[
+  {
+    "namespace": "bookmarkToolbar",
+    "description": "Privileged access to the bookmarks toolbar: enumerate the items currently rendered in each browser window, read their favicons out of Places, and decorate them.",
+    "types": [
+      {
+        "id": "Rgb",
+        "type": "object",
+        "description": "An opaque sRGB color.",
+        "properties": {
+          "r": { "type": "integer" },
+          "g": { "type": "integer" },
+          "b": { "type": "integer" }
+        }
+      },
+      {
+        "id": "ToolbarItem",
+        "type": "object",
+        "description": "A bookmark currently rendered in the bookmarks toolbar.",
+        "properties": {
+          "guid": {
+            "type": "string",
+            "description": "Bookmark guid, stable across toolbar rebuilds."
+          },
+          "url": {
+            "type": "string",
+            "description": "The bookmarked page URL, used to look the favicon up."
+          },
+          "iconKey": {
+            "type": "string",
+            "description": "Changes whenever the stored favicon changes. Safe to use as a cache key."
+          }
+        }
+      },
+      {
+        "id": "ScanContext",
+        "type": "object",
+        "description": "Everything needed to evaluate one window's toolbar.",
+        "properties": {
+          "windowId": { "type": "integer" },
+          "background": {
+            "$ref": "Rgb",
+            "description": "The color actually rendered behind the favicons, with any translucent layers composited."
+          },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "ToolbarItem" }
+          }
+        }
+      },
+      {
+        "id": "Decoration",
+        "type": "object",
+        "properties": {
+          "guid": { "type": "string" },
+          "backdrop": {
+            "type": "string",
+            "optional": true,
+            "description": "CSS color painted behind the favicon. Omit or pass null to clear."
+          }
+        }
+      }
+    ],
+    "events": [
+      {
+        "name": "onScanNeeded",
+        "type": "function",
+        "description": "Fired when a window's toolbar contents, favicons, or background color may have changed.",
+        "parameters": [{ "$ref": "ScanContext", "name": "context" }]
+      }
+    ],
+    "functions": [
+      {
+        "name": "getIconDataUrl",
+        "type": "function",
+        "async": true,
+        "description": "Returns the page's favicon as a data: URL, or null when Places has no icon stored for it.",
+        "parameters": [{ "name": "url", "type": "string" }]
+      },
+      {
+        "name": "applyDecorations",
+        "type": "function",
+        "async": true,
+        "description": "Replaces the full decoration set for a window. Items absent from the list are reset.",
+        "parameters": [
+          { "name": "windowId", "type": "integer" },
+          {
+            "name": "decorations",
+            "type": "array",
+            "items": { "$ref": "Decoration" }
+          }
+        ]
+      },
+      {
+        "name": "rescan",
+        "type": "function",
+        "async": true,
+        "description": "Forces onScanNeeded to fire for every tracked window.",
+        "parameters": []
+      }
+    ]
+  }
+]

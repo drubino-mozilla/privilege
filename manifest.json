@@ -1,0 +1,31 @@
+{
+  "manifest_version": 2,
+  "name": "Privilege",
+  "version": "0.1.0",
+  "description": "A workshop of privileged Firefox customizations.",
+  "homepage_url": "https://github.com/drubino-mozilla/privilege",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "privilege@drubino.mozilla.org",
+      "strict_min_version": "140.0"
+    }
+  },
+  "icons": {
+    "48": "icons/privilege.svg",
+    "96": "icons/privilege.svg"
+  },
+  "background": {
+    "page": "src/background.html"
+  },
+  "experiment_apis": {
+    "bookmarkToolbar": {
+      "schema": "experiments/bookmarkToolbar/schema.json",
+      "parent": {
+        "scopes": ["addon_parent"],
+        "script": "experiments/bookmarkToolbar/api.js",
+        "events": ["startup"],
+        "paths": [["bookmarkToolbar"]]
+      }
+    }
+  }
+}
