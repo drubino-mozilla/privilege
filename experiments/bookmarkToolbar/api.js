@@ -1,6 +1,6 @@
 "use strict";
 
-/* globals ExtensionAPI, ExtensionCommon, Services, ChromeUtils */
+/* globals ExtensionAPI, ExtensionCommon, Services, ChromeUtils, Cc, Ci, IOUtils */
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -9,17 +9,49 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 const BROWSER_WINDOW_TYPE = "navigator:browser";
 const TOOLBAR_ITEMS_ID = "PlacesToolbarItems";
+const PANEL_CONTENT_ID = "editBookmarkPanelContent";
+const BOOKMARK_PROPERTIES_URI =
+  "chrome://browser/content/places/bookmarkProperties.xhtml";
+
 const SCAN_DEBOUNCE_MS = 250;
 const ICON_TTL_MS = 15 * 60 * 1000;
-const DECORATED_ATTR = "privilege-contrast-backdrop";
+const MAX_ICON_BYTES = 2 * 1024 * 1024;
+
+const STYLED_ATTR = "privilege-styled";
+const ROW_CLASS = "privilege-appearance-row";
+const CONTEXT_ITEM_ID = "privilege-customize-appearance";
+const ICON_SELECTOR = ".toolbarbutton-icon";
+const TEXT_SELECTOR = ".toolbarbutton-text";
 
 // Used only when a theme paints the toolbar with an image and leaves every
 // background-color in the ancestor chain translucent.
 const FALLBACK_LIGHT = { r: 249, g: 249, b: 251 };
 const FALLBACK_DARK = { r: 28, g: 27, b: 34 };
 
+const IMAGE_TYPES = {
+  png: "image/png",
+  gif: "image/gif",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  avif: "image/avif",
+};
+
 /** @type {Map<string, {key: string, dataUrl: string, expires: number}>} */
 const iconCache = new Map();
+
+/** Per-bookmark customizations, keyed by guid. Owned by the add-on's storage. */
+const appearance = new Map();
+
+/** Set by the context-menu entry so the panel opens focused on our section. */
+let focusAppearanceOnNextPanel = false;
+
+// ---------------------------------------------------------------------------
+// Colour
+// ---------------------------------------------------------------------------
 
 function parseColor(value) {
   if (typeof value != "string" || !value.startsWith("rgb")) {
@@ -47,7 +79,15 @@ function composite(over, under) {
   };
 }
 
-async function getIconInfo(url) {
+// ---------------------------------------------------------------------------
+// Icons
+// ---------------------------------------------------------------------------
+
+function cssUrl(dataUrl) {
+  return `url("${dataUrl.replace(/[\\"]/g, "\\$&")}")`;
+}
+
+async function getStoredIconInfo(url) {
   const cached = iconCache.get(url);
   if (cached && cached.expires > Date.now()) {
     return cached;
@@ -78,13 +118,133 @@ async function getIconInfo(url) {
   return info;
 }
 
+/**
+ * The icon a toolbar item actually renders: a user-chosen one when there is
+ * one, otherwise whatever Places has stored. Custom icons are reported the same
+ * way as favicons so contrast analysis treats them identically.
+ */
+async function getEffectiveIconInfo(guid, url) {
+  const custom = appearance.get(guid)?.icon;
+  if (custom) {
+    return { key: `custom|${guid}|${custom.length}`, dataUrl: custom, custom: true };
+  }
+  const stored = await getStoredIconInfo(url);
+  return stored ? { ...stored, custom: false } : null;
+}
+
+// ---------------------------------------------------------------------------
+// Styling toolbar items
+// ---------------------------------------------------------------------------
+
+function clearItemStyles(child) {
+  const icon = child.querySelector(ICON_SELECTOR);
+  const text = child.querySelector(TEXT_SELECTOR);
+  for (const property of [
+    "background-color",
+    "border-radius",
+    "box-shadow",
+    "content",
+    "margin-inline-end",
+  ]) {
+    icon?.style.removeProperty(property);
+  }
+  for (const property of [
+    "width",
+    "min-width",
+    "max-width",
+    "flex",
+    "margin",
+    "overflow",
+  ]) {
+    text?.style.removeProperty(property);
+  }
+  child.removeAttribute(STYLED_ATTR);
+}
+
+function applyItemStyles(child, state) {
+  if (!state || (!state.backdrop && !state.hideLabel && !state.icon)) {
+    if (child.hasAttribute(STYLED_ATTR)) {
+      clearItemStyles(child);
+    }
+    return;
+  }
+
+  const icon = child.querySelector(ICON_SELECTOR);
+  const text = child.querySelector(TEXT_SELECTOR);
+
+  if (icon) {
+    if (state.backdrop) {
+      icon.style.setProperty("background-color", state.backdrop, "important");
+      icon.style.setProperty("border-radius", "3px", "important");
+      // A spread-only shadow extends the patch past the 16x16 icon box without
+      // disturbing toolbar layout or the overflow calculation.
+      icon.style.setProperty(
+        "box-shadow",
+        `0 0 0 2px ${state.backdrop}`,
+        "important"
+      );
+    } else {
+      icon.style.removeProperty("background-color");
+      icon.style.removeProperty("border-radius");
+      icon.style.removeProperty("box-shadow");
+    }
+
+    if (state.icon) {
+      // Element replacement outranks the `src` the toolbar inherits from the
+      // item's `image` attribute, so this survives every rebuild path.
+      icon.style.setProperty("content", cssUrl(state.icon), "important");
+    } else {
+      icon.style.removeProperty("content");
+    }
+
+    // The 4px gap after the icon keys off the label *attribute*, not whether
+    // the label is visible, so it has to be zeroed separately.
+    if (state.hideLabel) {
+      icon.style.setProperty("margin-inline-end", "0", "important");
+    } else {
+      icon.style.removeProperty("margin-inline-end");
+    }
+  }
+
+  if (text) {
+    if (state.hideLabel) {
+      // Collapse rather than remove. fillInBHTooltip only shows a folder's
+      // tooltip when scrollWidth > clientWidth, and display:none zeroes both,
+      // which would leave unlabelled folders unidentifiable.
+      text.style.setProperty("width", "0", "important");
+      text.style.setProperty("min-width", "0", "important");
+      text.style.setProperty("max-width", "0", "important");
+      text.style.setProperty("flex", "0 0 0", "important");
+      text.style.setProperty("margin", "0", "important");
+      text.style.setProperty("overflow", "hidden", "important");
+    } else {
+      for (const property of [
+        "width",
+        "min-width",
+        "max-width",
+        "flex",
+        "margin",
+        "overflow",
+      ]) {
+        text.style.removeProperty(property);
+      }
+    }
+  }
+
+  child.setAttribute(STYLED_ATTR, "");
+}
+
+// ---------------------------------------------------------------------------
+// Toolbar tracking
+// ---------------------------------------------------------------------------
+
 class TrackedWindow {
   constructor(id, win, onChanged) {
     this.id = id;
     this.win = win;
     this.onChanged = onChanged;
     this.root = win.document.getElementById(TOOLBAR_ITEMS_ID);
-    /** @type {Map<string, string>} guid -> CSS color */
+    /** @type {Map<string, string>} guid -> backdrop colour */
     this.decorations = new Map();
     this.debounceTimer = null;
     this.destroyed = false;
@@ -92,10 +252,24 @@ class TrackedWindow {
     this.handleEvent = this.handleEvent.bind(this);
     this.schedule = this.schedule.bind(this);
 
+    // #editBookmarkPanel lives in a lazily-instantiated <html:template>, so it
+    // does not exist at window load. By the time it is being shown it does.
+    // Capture phase runs before the popup's own popupshowing handler, so a
+    // menuitem added here is in place before buildContextMenu decides what to
+    // show.
+    this.onPopupShowing = event => {
+      if (event.target.id == "editBookmarkPanel") {
+        this.onChanged(this, { editPanelReady: true });
+      } else if (event.target.id == "placesContext") {
+        this.ensureContextMenuItem(event.target);
+      }
+    };
+    win.document.addEventListener("popupshowing", this.onPopupShowing, true);
+
     this.observer = new win.MutationObserver(() => {
-      // Re-apply synchronously so rebuilt buttons never paint undecorated,
-      // then let the add-on re-evaluate on its own schedule.
-      this.applyDecorations();
+      // Re-apply synchronously so rebuilt buttons never paint unstyled, then
+      // let the add-on re-evaluate on its own schedule.
+      this.applyStyles();
       this.schedule();
     });
     this.observer.observe(this.root, {
@@ -115,6 +289,30 @@ class TrackedWindow {
     this.onChanged(this, { closed: true });
   }
 
+  ensureContextMenuItem(popup) {
+    const doc = popup.ownerDocument;
+    if (doc.getElementById(CONTEXT_ITEM_ID)) {
+      return;
+    }
+    const item = doc.createXULElement("menuitem");
+    item.id = CONTEXT_ITEM_ID;
+    item.setAttribute("label", "Customize Appearance\u2026");
+    // Same command the built-in Edit items use, so this goes through the
+    // ordinary Places controller rather than a parallel path.
+    item.setAttribute("command", "placesCmd_show:info");
+    item.setAttribute("node-type", "link_bookmark|folder");
+    item.setAttribute("selection-type", "single");
+    item.addEventListener("command", () => {
+      focusAppearanceOnNextPanel = true;
+    });
+    const anchor = doc.getElementById("placesContext_show_folder:info");
+    if (anchor) {
+      anchor.after(item);
+    } else {
+      popup.appendChild(item);
+    }
+  }
+
   schedule() {
     if (this.destroyed) {
       return;
@@ -131,7 +329,7 @@ class TrackedWindow {
   /**
    * Walks up from the toolbar looking for something opaque to paint on, then
    * composites every translucent layer above it back down. Returns what the
-   * user actually sees behind a favicon.
+   * user actually sees behind an icon.
    */
   resolveBackground() {
     const layers = [];
@@ -182,19 +380,21 @@ class TrackedWindow {
     // Snapshot before awaiting: this.root.children is live, and the toolbar
     // rebuilds itself freely while we are off reading Places.
     for (const { node } of [...this.visibleItems()]) {
-      const icon = await getIconInfo(node.uri);
+      const guid = node.bookmarkGuid;
+      const icon = await getEffectiveIconInfo(guid, node.uri);
       if (this.destroyed) {
         return null;
       }
-      // No stored icon means the default favicon, which is a chrome SVG that
+      // No icon at all means the default favicon, which is a chrome SVG that
       // already follows the theme.
       if (!icon) {
         continue;
       }
       items.push({
-        guid: node.bookmarkGuid,
+        guid,
         url: node.uri,
         iconKey: icon.key,
+        custom: icon.custom,
       });
     }
     return {
@@ -211,37 +411,27 @@ class TrackedWindow {
         this.decorations.set(guid, backdrop);
       }
     }
-    this.applyDecorations();
+    this.applyStyles();
   }
 
-  applyDecorations() {
+  applyStyles() {
     if (this.destroyed) {
       return;
     }
     for (const child of this.root.children) {
       const guid = child._placesNode?.bookmarkGuid;
-      const backdrop = guid ? this.decorations.get(guid) : null;
-      const wasDecorated = child.hasAttribute(DECORATED_ATTR);
-      if (!backdrop && !wasDecorated) {
+      if (!guid) {
+        if (child.hasAttribute(STYLED_ATTR)) {
+          clearItemStyles(child);
+        }
         continue;
       }
-      const icon = child.querySelector(".toolbarbutton-icon");
-      if (!icon) {
-        continue;
-      }
-      if (backdrop) {
-        icon.style.backgroundColor = backdrop;
-        icon.style.borderRadius = "3px";
-        // A spread-only shadow extends the patch past the 16x16 icon box
-        // without disturbing toolbar layout or the overflow calculation.
-        icon.style.boxShadow = `0 0 0 2px ${backdrop}`;
-        child.setAttribute(DECORATED_ATTR, backdrop);
-      } else {
-        icon.style.removeProperty("background-color");
-        icon.style.removeProperty("border-radius");
-        icon.style.removeProperty("box-shadow");
-        child.removeAttribute(DECORATED_ATTR);
-      }
+      const record = appearance.get(guid);
+      applyItemStyles(child, {
+        backdrop: this.decorations.get(guid) || null,
+        hideLabel: !!record?.hideLabel,
+        icon: record?.icon || null,
+      });
     }
   }
 
@@ -251,7 +441,11 @@ class TrackedWindow {
     }
     this.decorations.clear();
     try {
-      this.applyDecorations();
+      for (const child of this.root.children) {
+        if (child.hasAttribute(STYLED_ATTR)) {
+          clearItemStyles(child);
+        }
+      }
     } catch (e) {
       // The window may already be tearing down.
     }
@@ -264,18 +458,288 @@ class TrackedWindow {
     this.win.removeEventListener("windowlwthemeupdate", this.schedule);
     this.colorSchemeQuery.removeEventListener("change", this.schedule);
     this.win.removeEventListener("unload", this.handleEvent);
+    this.win.document.removeEventListener(
+      "popupshowing",
+      this.onPopupShowing,
+      true
+    );
+    this.win.document.getElementById(CONTEXT_ITEM_ID)?.remove();
   }
 }
+
+// ---------------------------------------------------------------------------
+// File picking
+// ---------------------------------------------------------------------------
+
+async function pickIconDataUrl(win) {
+  const picker = Cc["@mozilla.org/filepicker;1"].createInstance(
+    Ci.nsIFilePicker
+  );
+  picker.init(win.browsingContext, "Choose a bookmark icon", Ci.nsIFilePicker.modeOpen);
+  picker.appendFilters(Ci.nsIFilePicker.filterImages);
+
+  const result = await new Promise(resolve =>
+    picker.open(status => resolve(status))
+  );
+  if (result != Ci.nsIFilePicker.returnOK || !picker.file) {
+    return null;
+  }
+
+  const path = picker.file.path;
+  const { size } = await IOUtils.stat(path);
+  if (size > MAX_ICON_BYTES) {
+    throw new Error(`Image is too large (${size} bytes)`);
+  }
+
+  const extension = path.split(".").pop().toLowerCase();
+  const mimeType = IMAGE_TYPES[extension];
+  if (!mimeType) {
+    throw new Error(`Unsupported image type: .${extension}`);
+  }
+
+  const bytes = await IOUtils.read(path);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  // The add-on normalises this to a fixed size before storing it; this is just
+  // the handoff.
+  return `data:${mimeType};base64,${win.btoa(binary)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Edit Bookmark panel
+// ---------------------------------------------------------------------------
+
+/**
+ * Appends an Appearance section to a document's Edit Bookmark panel. Both the
+ * star panel in browser.xhtml and the bookmarkProperties dialog include the
+ * same markup and drive the same gEditItemOverlay, so one implementation
+ * serves both.
+ */
+class AppearancePanel {
+  constructor(doc, host) {
+    this.doc = doc;
+    this.win = doc.defaultView;
+    this.host = host;
+    this.guid = null;
+    this.destroyed = false;
+    this.rows = [];
+
+    this.content = doc.getElementById(PANEL_CONTENT_ID);
+    this.overlay = this.win.gEditItemOverlay;
+
+    this.build();
+    this.wrapOverlay();
+    this.refresh();
+  }
+
+  xul(name, attributes = {}) {
+    const element = this.doc.createXULElement(name);
+    for (const [key, value] of Object.entries(attributes)) {
+      element.setAttribute(key, value);
+    }
+    return element;
+  }
+
+  build() {
+    const heading = this.xul("label", {
+      value: "Appearance",
+      control: "privilege-choose-icon",
+      class: ROW_CLASS,
+    });
+
+    const iconRow = this.xul("hbox", { class: ROW_CLASS, align: "center" });
+    this.preview = this.xul("image", { class: "privilege-icon-preview" });
+    this.preview.style.width = "16px";
+    this.preview.style.height = "16px";
+    this.preview.style.marginInlineEnd = "8px";
+
+    this.chooseButton = this.xul("button", {
+      id: "privilege-choose-icon",
+      label: "Choose Image\u2026",
+    });
+    this.resetButton = this.xul("button", {
+      id: "privilege-reset-icon",
+      label: "Use Default",
+    });
+    this.resetButton.style.marginInlineStart = "4px";
+
+    iconRow.append(this.preview, this.chooseButton, this.resetButton);
+
+    this.hideLabelCheckbox = this.xul("checkbox", {
+      id: "privilege-hide-label",
+      class: ROW_CLASS,
+      label: "Hide label in the bookmarks toolbar",
+    });
+
+    this.caption = this.xul("label", {
+      class: `${ROW_CLASS} caption-label`,
+      value: "Appearance applies wherever this item shows in the bookmarks toolbar.",
+    });
+
+    this.rows = [heading, iconRow, this.hideLabelCheckbox, this.caption];
+    this.content.append(...this.rows);
+
+    this.chooseButton.addEventListener("command", () =>
+      this.onChooseIcon().catch(console.error)
+    );
+    this.resetButton.addEventListener("command", () => this.onResetIcon());
+    this.hideLabelCheckbox.addEventListener("command", () =>
+      this.onToggleLabel()
+    );
+  }
+
+  wrapOverlay() {
+    const overlay = this.overlay;
+    if (!overlay || overlay._privilegeWrapped) {
+      return;
+    }
+    const panel = this;
+    const originalInit = overlay.initPanel;
+    const originalUninit = overlay.uninitPanel;
+
+    overlay.initPanel = async function (...args) {
+      const result = await originalInit.apply(this, args);
+      try {
+        panel.refresh();
+      } catch (e) {
+        console.error(e);
+      }
+      return result;
+    };
+    overlay.uninitPanel = function (...args) {
+      const result = originalUninit.apply(this, args);
+      try {
+        panel.refresh();
+      } catch (e) {
+        console.error(e);
+      }
+      return result;
+    };
+
+    overlay._privilegeWrapped = { originalInit, originalUninit };
+  }
+
+  unwrapOverlay() {
+    const wrapped = this.overlay?._privilegeWrapped;
+    if (!wrapped) {
+      return;
+    }
+    this.overlay.initPanel = wrapped.originalInit;
+    this.overlay.uninitPanel = wrapped.originalUninit;
+    delete this.overlay._privilegeWrapped;
+  }
+
+  /** The item currently loaded in the panel, or null if it takes no styling. */
+  currentTarget() {
+    const info = this.overlay?._paneInfo;
+    if (!info || !info.isItem || info.bulkTagging || info.isTag) {
+      return null;
+    }
+    if (!info.itemGuid || info.isFolderShortcut) {
+      return null;
+    }
+    return { guid: info.itemGuid, uri: info.isURI ? info.uri?.spec : null };
+  }
+
+  refresh() {
+    if (this.destroyed) {
+      return;
+    }
+    const target = this.currentTarget();
+    this.guid = target?.guid ?? null;
+    this.uri = target?.uri ?? null;
+
+    for (const row of this.rows) {
+      row.hidden = !target;
+    }
+    if (!target) {
+      return;
+    }
+
+    const record = appearance.get(this.guid);
+    this.hideLabelCheckbox.checked = !!record?.hideLabel;
+    this.resetButton.disabled = !record?.icon;
+    this.preview.src = record?.icon || this.defaultPreviewSrc();
+
+    if (focusAppearanceOnNextPanel) {
+      focusAppearanceOnNextPanel = false;
+      // The overlay focuses its own preferred field as part of initPanel, so
+      // claim focus after it has settled.
+      this.win.requestAnimationFrame(() => {
+        if (!this.destroyed && this.guid) {
+          this.chooseButton.focus();
+        }
+      });
+    }
+  }
+
+  defaultPreviewSrc() {
+    return this.uri
+      ? `page-icon:${this.uri}`
+      : "chrome://global/skin/icons/folder.svg";
+  }
+
+  async onChooseIcon() {
+    if (!this.guid) {
+      return;
+    }
+    const dataUrl = await pickIconDataUrl(this.win);
+    if (!dataUrl || !this.guid) {
+      return;
+    }
+    this.host.updateAppearance(this.guid, { icon: dataUrl });
+    this.refresh();
+  }
+
+  onResetIcon() {
+    if (!this.guid) {
+      return;
+    }
+    this.host.updateAppearance(this.guid, { icon: null });
+    this.refresh();
+  }
+
+  onToggleLabel() {
+    if (!this.guid) {
+      return;
+    }
+    this.host.updateAppearance(this.guid, {
+      hideLabel: this.hideLabelCheckbox.checked,
+    });
+  }
+
+  destroy() {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.unwrapOverlay();
+    for (const row of this.rows) {
+      row.remove();
+    }
+    this.rows = [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Watcher
+// ---------------------------------------------------------------------------
 
 class ToolbarWatcher {
   constructor() {
     /** @type {Map<number, TrackedWindow>} */
     this.windows = new Map();
-    this.listeners = new Set();
+    /** @type {Set<AppearancePanel>} */
+    this.panels = new Set();
+    this.scanListeners = new Set();
+    this.appearanceListeners = new Set();
     this.nextId = 1;
     this.running = false;
 
     this.onWindowChanged = this.onWindowChanged.bind(this);
+
     this.windowListener = {
       onOpenWindow: appWindow => {
         const win = appWindow.docShell.domWindow;
@@ -283,9 +747,28 @@ class ToolbarWatcher {
       },
       onCloseWindow: () => {},
     };
+
     this.faviconObserver = () => {
       iconCache.clear();
       this.rescan();
+    };
+
+    // bookmarkProperties.xhtml loads as a SubDialog inside the browser window
+    // (or a standalone dialog from the Library), so it needs its own hook.
+    this.documentObserver = subject => {
+      const doc = subject;
+      if (doc?.documentURI != BOOKMARK_PROPERTIES_URI) {
+        return;
+      }
+      const win = doc.defaultView;
+      if (!win) {
+        return;
+      }
+      win.addEventListener(
+        "DOMContentLoaded",
+        () => this.attachPanel(doc),
+        { once: true }
+      );
     };
   }
 
@@ -299,6 +782,7 @@ class ToolbarWatcher {
     }
     Services.wm.addListener(this.windowListener);
     Services.obs.addObserver(this.faviconObserver, "places-favicons-expired");
+    Services.obs.addObserver(this.documentObserver, "document-element-inserted");
   }
 
   stop() {
@@ -308,11 +792,20 @@ class ToolbarWatcher {
     this.running = false;
     Services.wm.removeListener(this.windowListener);
     Services.obs.removeObserver(this.faviconObserver, "places-favicons-expired");
+    Services.obs.removeObserver(
+      this.documentObserver,
+      "document-element-inserted"
+    );
+    for (const panel of this.panels) {
+      panel.destroy();
+    }
+    this.panels.clear();
     for (const tracked of this.windows.values()) {
       tracked.destroy();
     }
     this.windows.clear();
     iconCache.clear();
+    appearance.clear();
   }
 
   track(win) {
@@ -334,20 +827,103 @@ class ToolbarWatcher {
     const id = this.nextId++;
     const tracked = new TrackedWindow(id, win, this.onWindowChanged);
     this.windows.set(id, tracked);
+    tracked.applyStyles();
     tracked.schedule();
   }
 
-  onWindowChanged(tracked, { closed }) {
+  attachPanel(doc) {
+    if (!this.running || !doc?.getElementById(PANEL_CONTENT_ID)) {
+      return;
+    }
+    if (!doc.defaultView?.gEditItemOverlay) {
+      return;
+    }
+    for (const existing of this.panels) {
+      if (existing.doc === doc) {
+        return;
+      }
+    }
+    let panel;
+    try {
+      panel = new AppearancePanel(doc, this);
+    } catch (e) {
+      console.error(e);
+      return;
+    }
+    this.panels.add(panel);
+    doc.defaultView.addEventListener(
+      "unload",
+      () => {
+        panel.destroy();
+        this.panels.delete(panel);
+      },
+      { once: true }
+    );
+  }
+
+  /** Applies an edit everywhere immediately, then tells the add-on to persist. */
+  updateAppearance(guid, changes) {
+    const record = { ...(appearance.get(guid) || {}), ...changes };
+    if (!record.hideLabel && !record.icon) {
+      appearance.delete(guid);
+    } else {
+      appearance.set(guid, record);
+    }
+    this.restyleAll();
+    this.rescan();
+
+    const payload = {
+      guid,
+      hideLabel: !!record.hideLabel,
+      icon: record.icon || null,
+    };
+    for (const listener of this.appearanceListeners) {
+      try {
+        listener(payload);
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  }
+
+  setAppearance(records) {
+    appearance.clear();
+    for (const record of records) {
+      if (record.guid && (record.hideLabel || record.icon)) {
+        appearance.set(record.guid, {
+          hideLabel: !!record.hideLabel,
+          icon: record.icon || null,
+        });
+      }
+    }
+    this.restyleAll();
+    this.rescan();
+    for (const panel of this.panels) {
+      panel.refresh();
+    }
+  }
+
+  restyleAll() {
+    for (const tracked of this.windows.values()) {
+      tracked.applyStyles();
+    }
+  }
+
+  onWindowChanged(tracked, { closed, editPanelReady }) {
     if (closed) {
       tracked.destroy();
       this.windows.delete(tracked.id);
+      return;
+    }
+    if (editPanelReady) {
+      this.attachPanel(tracked.win.document);
       return;
     }
     this.emit(tracked).catch(console.error);
   }
 
   async emit(tracked) {
-    if (!this.listeners.size) {
+    if (!this.scanListeners.size) {
       return;
     }
     let context;
@@ -361,7 +937,7 @@ class ToolbarWatcher {
     if (!context) {
       return;
     }
-    for (const listener of this.listeners) {
+    for (const listener of this.scanListeners) {
       try {
         listener(context);
       } catch (e) {
@@ -374,15 +950,6 @@ class ToolbarWatcher {
     for (const tracked of this.windows.values()) {
       tracked.schedule();
     }
-  }
-
-  addListener(listener) {
-    this.listeners.add(listener);
-    this.rescan();
-  }
-
-  removeListener(listener) {
-    this.listeners.delete(listener);
   }
 }
 
@@ -409,18 +976,33 @@ this.bookmarkToolbar = class extends ExtensionAPI {
           name: "bookmarkToolbar.onScanNeeded",
           register: fire => {
             const listener = scanContext => fire.async(scanContext);
-            watcher.addListener(listener);
-            return () => watcher.removeListener(listener);
+            watcher.scanListeners.add(listener);
+            watcher.rescan();
+            return () => watcher.scanListeners.delete(listener);
           },
         }).api(),
 
-        async getIconDataUrl(url) {
-          const info = await getIconInfo(url);
+        onAppearanceChanged: new ExtensionCommon.EventManager({
+          context,
+          name: "bookmarkToolbar.onAppearanceChanged",
+          register: fire => {
+            const listener = record => fire.async(record);
+            watcher.appearanceListeners.add(listener);
+            return () => watcher.appearanceListeners.delete(listener);
+          },
+        }).api(),
+
+        async getIconDataUrl(guid, url) {
+          const info = await getEffectiveIconInfo(guid, url);
           return info ? info.dataUrl : null;
         },
 
         async applyDecorations(windowId, decorations) {
           watcher.windows.get(windowId)?.setDecorations(decorations);
+        },
+
+        async setAppearance(records) {
+          watcher.setAppearance(records);
         },
 
         async rescan() {

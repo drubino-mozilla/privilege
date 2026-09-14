@@ -58,7 +58,10 @@ async function pixelsFor(item) {
   if (cached) {
     return cached;
   }
-  const dataUrl = await browser.bookmarkToolbar.getIconDataUrl(item.url);
+  const dataUrl = await browser.bookmarkToolbar.getIconDataUrl(
+    item.guid,
+    item.url
+  );
   if (!dataUrl) {
     return null;
   }

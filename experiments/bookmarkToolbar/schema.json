@@ -1,7 +1,7 @@
 [
   {
     "namespace": "bookmarkToolbar",
-    "description": "Privileged access to the bookmarks toolbar: enumerate the items currently rendered in each browser window, read their favicons out of Places, and decorate them.",
+    "description": "Privileged access to the bookmarks toolbar: enumerate the items currently rendered in each browser window, read their favicons out of Places, restyle them, and extend the Edit Bookmark panel.",
     "types": [
       {
         "id": "Rgb",
@@ -28,7 +28,11 @@
           },
           "iconKey": {
             "type": "string",
-            "description": "Changes whenever the stored favicon changes. Safe to use as a cache key."
+            "description": "Changes whenever the icon changes. Safe to use as a cache key."
+          },
+          "custom": {
+            "type": "boolean",
+            "description": "True when the icon is a user-chosen one rather than the site's favicon."
           }
         }
       },
@@ -59,14 +63,38 @@
             "description": "CSS color painted behind the favicon. Omit or pass null to clear."
           }
         }
+      },
+      {
+        "id": "AppearanceRecord",
+        "type": "object",
+        "description": "A user's per-bookmark toolbar customizations.",
+        "properties": {
+          "guid": { "type": "string" },
+          "hideLabel": {
+            "type": "boolean",
+            "optional": true,
+            "description": "Collapse the item's label in the toolbar, keeping the bookmark's name intact."
+          },
+          "icon": {
+            "type": "string",
+            "optional": true,
+            "description": "A data: URL to use instead of the item's normal icon."
+          }
+        }
       }
     ],
     "events": [
       {
         "name": "onScanNeeded",
         "type": "function",
-        "description": "Fired when a window's toolbar contents, favicons, or background color may have changed.",
+        "description": "Fired when a window's toolbar contents, icons, or background color may have changed.",
         "parameters": [{ "$ref": "ScanContext", "name": "context" }]
+      },
+      {
+        "name": "onAppearanceChanged",
+        "type": "function",
+        "description": "Fired when the user edits a bookmark's appearance from the Edit Bookmark panel. Already applied optimistically; the listener is responsible for persisting it.",
+        "parameters": [{ "$ref": "AppearanceRecord", "name": "record" }]
       }
     ],
     "functions": [
@@ -74,20 +102,36 @@
         "name": "getIconDataUrl",
         "type": "function",
         "async": true,
-        "description": "Returns the page's favicon as a data: URL, or null when Places has no icon stored for it.",
-        "parameters": [{ "name": "url", "type": "string" }]
+        "description": "Returns the icon currently used for a toolbar item as a data: URL, preferring a user-chosen icon over the stored favicon. Null when there is neither.",
+        "parameters": [
+          { "name": "guid", "type": "string" },
+          { "name": "url", "type": "string" }
+        ]
       },
       {
         "name": "applyDecorations",
         "type": "function",
         "async": true,
-        "description": "Replaces the full decoration set for a window. Items absent from the list are reset.",
+        "description": "Replaces the full contrast-decoration set for a window. Items absent from the list are reset.",
         "parameters": [
           { "name": "windowId", "type": "integer" },
           {
             "name": "decorations",
             "type": "array",
             "items": { "$ref": "Decoration" }
+          }
+        ]
+      },
+      {
+        "name": "setAppearance",
+        "type": "function",
+        "async": true,
+        "description": "Replaces the full set of per-bookmark appearance records and restyles every window.",
+        "parameters": [
+          {
+            "name": "records",
+            "type": "array",
+            "items": { "$ref": "AppearanceRecord" }
           }
         ]
       },

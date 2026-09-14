@@ -4,8 +4,12 @@
  */
 
 import * as iconContrast from "./features/icon-contrast/index.js";
+import * as bookmarkAppearance from "./features/bookmark-appearance/index.js";
 
-const features = [{ id: "icon-contrast", module: iconContrast }];
+const features = [
+  { id: "icon-contrast", module: iconContrast },
+  { id: "bookmark-appearance", module: bookmarkAppearance },
+];
 
 const started = {};
 

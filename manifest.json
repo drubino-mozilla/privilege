@@ -14,6 +14,7 @@
     "48": "icons/privilege.svg",
     "96": "icons/privilege.svg"
   },
+  "permissions": ["bookmarks", "storage"],
   "background": {
     "page": "src/background.html"
   },

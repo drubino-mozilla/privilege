@@ -56,6 +56,41 @@ Inspect the Privilege add-on, and run:
 Each entry carries a verdict of `ok`, `remediated`, `unfixable`, or `skipped`,
 along with the measured visible-ink ratio.
 
+### bookmark-appearance
+
+Per-bookmark toolbar customizations, for bookmarks and folders alike:
+
+- **Hide the label** while keeping the bookmark's name, so tooltips, search and
+  Sync still work. The label is collapsed to zero width rather than removed,
+  because `BookmarksEventHandler.fillInBHTooltip` only shows a folder's tooltip
+  when its label is visually cropped — `display: none` zeroes both `scrollWidth`
+  and `clientWidth` and would leave unlabelled folders unidentifiable.
+- **Replace the icon** with an image of your own, normalized to 64x64 PNG with
+  aspect ratio preserved. Applied via `content: url(...)`, which outranks the
+  `src` the toolbar inherits from the item's `image` attribute and so survives
+  every rebuild path (`_applyChildVisibility`, `nodeIconChanged`,
+  `nodeInserted`).
+
+Custom icons are run through `icon-contrast` like any other icon, so a
+low-contrast choice gets the same backdrop treatment. Changes apply immediately
+with no Save step, which makes the toolbar itself the live preview.
+
+**Where to find it:** right-click a bookmark or folder and choose *Customize
+Appearance…*, or open *Edit Bookmark* by any route — the Appearance section is
+added to the existing panel rather than living in a dialog of its own. It shows
+up both in the star panel and in the bookmark properties dialog.
+
+**Storage is split deliberately.** Hidden-label flags are a few bytes each and
+live in `storage.sync`, so the setting follows you across devices — bookmark
+guids sync, so the keys line up. Icons live in `storage.local`, because
+`storage.sync` caps out at 102400 bytes total and 8192 per item, which a few
+dozen icons would blow straight through. Records for deleted bookmarks are swept
+at startup, since `bookmarks.onRemoved` does not fire for the descendants of a
+removed folder.
+
+**Scope:** styling applies to the bookmarks toolbar only. The bookmarks menu,
+sidebar, and Library are separate views and are not touched.
+
 ## Requirements
 
 `experiment_apis` is gated on `ExtensionData.canUseAPIExperiment()`, which
@@ -95,9 +130,12 @@ src/
     icon-contrast/
       index.js             controller: caching, scheduling, decoding
       analyze.js           pure pixel math, no browser APIs
+    bookmark-appearance/
+      index.js             persistence, icon normalization, orphan sweeping
 experiments/
   bookmarkToolbar/
-    api.js                 privileged parent: window tracking, Places, styling
+    api.js                 privileged parent: window tracking, Places, styling,
+                           file picking, Edit Bookmark panel and context menu
     schema.json
 ```
 
@@ -107,18 +145,11 @@ extension code that can be read and tested without chrome privileges.
 
 ## Roadmap
 
-Two more bookmarks-toolbar customizations are designed but not built, both
-pending a decision on how they should be configured:
-
-- **Icon-only mode.** Hide bookmark labels in the toolbar while keeping the
-  names, so tooltips, search, and Sync still work. Firefox forces labels on with
-  an `!important` author rule, so this needs a user-origin stylesheet. Note that
-  hiding labels with `display: none` silently kills folder tooltips, because
-  `BookmarksEventHandler.fillInBHTooltip` only shows a container's tooltip when
-  its label is visually cropped.
-- **Custom icons** for any bookmark or folder. Folders have no icon at the
-  Places layer at all (`nsNavHistoryResultNode::GetIcon` returns nothing for
-  containers), so they and URL bookmarks need different mechanisms.
+- **Bulk label hiding.** The Edit Bookmark panel already supports multi-selection
+  (`editBMPanel_selectionCount`), which is the natural path for stripping labels
+  off a whole folder's worth of bookmarks at once. Wiring it needs the Library
+  window tracked as well, since it is a separate window type.
+- **Other views.** Styling currently stops at the bookmarks toolbar.
 
 ## License
 
