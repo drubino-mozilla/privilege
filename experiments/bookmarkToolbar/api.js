@@ -179,7 +179,9 @@ class TrackedWindow {
 
   async collect() {
     const items = [];
-    for (const { node } of this.visibleItems()) {
+    // Snapshot before awaiting: this.root.children is live, and the toolbar
+    // rebuilds itself freely while we are off reading Places.
+    for (const { node } of [...this.visibleItems()]) {
       const icon = await getIconInfo(node.uri);
       if (this.destroyed) {
         return null;
@@ -341,14 +343,21 @@ class ToolbarWatcher {
       this.windows.delete(tracked.id);
       return;
     }
-    this.emit(tracked);
+    this.emit(tracked).catch(console.error);
   }
 
   async emit(tracked) {
     if (!this.listeners.size) {
       return;
     }
-    const context = await tracked.collect();
+    let context;
+    try {
+      context = await tracked.collect();
+    } catch (e) {
+      // Most likely the window went away mid-scan.
+      console.error(e);
+      return;
+    }
     if (!context) {
       return;
     }

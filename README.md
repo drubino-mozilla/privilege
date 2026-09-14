@@ -66,9 +66,12 @@ build**.
 
 ## Installing
 
-1. In Nightly, set `extensions.experiments.enabled` to `true` in `about:config`.
-2. Go to `about:debugging#/runtime/this-firefox`.
-3. Click **Load Temporary Add-on** and pick this directory's `manifest.json`.
+1. Go to `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on** and pick this directory's `manifest.json`.
+
+`extensions.experiments.enabled` already defaults to `true` on Nightly and
+Developer Edition, so there is normally nothing to set in `about:config`. On an
+unbranded build you will need to turn it on yourself.
 
 Temporary add-ons are removed on restart, which is what you want while
 iterating.
