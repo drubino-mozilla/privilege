@@ -19,7 +19,6 @@ const MAX_ICON_BYTES = 2 * 1024 * 1024;
 
 const STYLED_ATTR = "privilege-styled";
 const ROW_CLASS = "privilege-appearance-row";
-const CONTEXT_ITEM_ID = "privilege-customize-appearance";
 const ICON_SELECTOR = ".toolbarbutton-icon";
 const TEXT_SELECTOR = ".toolbarbutton-text";
 
@@ -45,9 +44,6 @@ const iconCache = new Map();
 
 /** Per-bookmark customizations, keyed by guid. Owned by the add-on's storage. */
 const appearance = new Map();
-
-/** Set by the context-menu entry so the panel opens focused on our section. */
-let focusAppearanceOnNextPanel = false;
 
 // ---------------------------------------------------------------------------
 // Colour
@@ -254,14 +250,9 @@ class TrackedWindow {
 
     // #editBookmarkPanel lives in a lazily-instantiated <html:template>, so it
     // does not exist at window load. By the time it is being shown it does.
-    // Capture phase runs before the popup's own popupshowing handler, so a
-    // menuitem added here is in place before buildContextMenu decides what to
-    // show.
     this.onPopupShowing = event => {
       if (event.target.id == "editBookmarkPanel") {
         this.onChanged(this, { editPanelReady: true });
-      } else if (event.target.id == "placesContext") {
-        this.ensureContextMenuItem(event.target);
       }
     };
     win.document.addEventListener("popupshowing", this.onPopupShowing, true);
@@ -287,30 +278,6 @@ class TrackedWindow {
 
   handleEvent() {
     this.onChanged(this, { closed: true });
-  }
-
-  ensureContextMenuItem(popup) {
-    const doc = popup.ownerDocument;
-    if (doc.getElementById(CONTEXT_ITEM_ID)) {
-      return;
-    }
-    const item = doc.createXULElement("menuitem");
-    item.id = CONTEXT_ITEM_ID;
-    item.setAttribute("label", "Customize Appearance\u2026");
-    // Same command the built-in Edit items use, so this goes through the
-    // ordinary Places controller rather than a parallel path.
-    item.setAttribute("command", "placesCmd_show:info");
-    item.setAttribute("node-type", "link_bookmark|folder");
-    item.setAttribute("selection-type", "single");
-    item.addEventListener("command", () => {
-      focusAppearanceOnNextPanel = true;
-    });
-    const anchor = doc.getElementById("placesContext_show_folder:info");
-    if (anchor) {
-      anchor.after(item);
-    } else {
-      popup.appendChild(item);
-    }
   }
 
   schedule() {
@@ -463,7 +430,6 @@ class TrackedWindow {
       this.onPopupShowing,
       true
     );
-    this.win.document.getElementById(CONTEXT_ITEM_ID)?.remove();
   }
 }
 
@@ -662,17 +628,6 @@ class AppearancePanel {
     this.hideLabelCheckbox.checked = !!record?.hideLabel;
     this.resetButton.disabled = !record?.icon;
     this.preview.src = record?.icon || this.defaultPreviewSrc();
-
-    if (focusAppearanceOnNextPanel) {
-      focusAppearanceOnNextPanel = false;
-      // The overlay focuses its own preferred field as part of initPanel, so
-      // claim focus after it has settled.
-      this.win.requestAnimationFrame(() => {
-        if (!this.destroyed && this.guid) {
-          this.chooseButton.focus();
-        }
-      });
-    }
   }
 
   defaultPreviewSrc() {

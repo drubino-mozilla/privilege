@@ -80,10 +80,10 @@ Custom icons are run through `icon-contrast` like any other icon, so a
 low-contrast choice gets the same backdrop treatment. Changes apply immediately
 with no Save step, which makes the toolbar itself the live preview.
 
-**Where to find it:** right-click a bookmark or folder and choose *Customize
-Appearance…*, or open *Edit Bookmark* by any route — the Appearance section is
-added to the existing panel rather than living in a dialog of its own. It shows
-up both in the star panel and in the bookmark properties dialog.
+**Where to find it:** open *Edit Bookmark…* or *Edit Folder…* by any route —
+the Appearance section is added to the existing panel rather than living in a
+dialog of its own. It shows up both in the star panel and in the bookmark
+properties dialog.
 
 **Storage is split deliberately.** Hidden-label flags are a few bytes each and
 live in `storage.sync`, so the setting follows you across devices — bookmark
