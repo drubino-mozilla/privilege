@@ -12,10 +12,12 @@ const TOOLBAR_ITEMS_ID = "PlacesToolbarItems";
 const PANEL_CONTENT_ID = "editBookmarkPanelContent";
 const BOOKMARK_PROPERTIES_URI =
   "chrome://browser/content/places/bookmarkProperties.xhtml";
+const HTML_NS = "http://www.w3.org/1999/xhtml";
 
 const SCAN_DEBOUNCE_MS = 250;
 const ICON_TTL_MS = 15 * 60 * 1000;
 const MAX_ICON_BYTES = 2 * 1024 * 1024;
+const PREVIEW_SIZE = 16;
 
 const STYLED_ATTR = "privilege-styled";
 const ROW_CLASS = "privilege-appearance-row";
@@ -516,10 +518,26 @@ class AppearancePanel {
     });
 
     const iconRow = this.xul("hbox", { class: ROW_CLASS, align: "center" });
+
+    // Built-in chrome:// icons. These paint with context-fill, which is black
+    // unless the element opts in, and so near-invisible in dark mode.
     this.preview = this.xul("image", { class: "privilege-icon-preview" });
-    this.preview.style.width = "16px";
-    this.preview.style.height = "16px";
-    this.preview.style.marginInlineEnd = "8px";
+    this.preview.style.setProperty(
+      "-moz-context-properties",
+      "fill, fill-opacity"
+    );
+    this.preview.style.setProperty("fill", "currentColor");
+
+    // Everything else. bookmarkProperties.xhtml has a `default-src chrome:`
+    // CSP, which blocks data: and page-icon: images outright, so those are
+    // decoded in a browser window and drawn here instead.
+    this.previewCanvas = this.doc.createElementNS(HTML_NS, "canvas");
+
+    for (const element of [this.preview, this.previewCanvas]) {
+      element.style.width = `${PREVIEW_SIZE}px`;
+      element.style.height = `${PREVIEW_SIZE}px`;
+      element.style.marginInlineEnd = "8px";
+    }
 
     this.chooseButton = this.xul("button", {
       id: "privilege-choose-icon",
@@ -531,7 +549,12 @@ class AppearancePanel {
     });
     this.resetButton.style.marginInlineStart = "4px";
 
-    iconRow.append(this.preview, this.chooseButton, this.resetButton);
+    iconRow.append(
+      this.preview,
+      this.previewCanvas,
+      this.chooseButton,
+      this.resetButton
+    );
 
     this.hideLabelCheckbox = this.xul("checkbox", {
       id: "privilege-hide-label",
@@ -627,24 +650,66 @@ class AppearancePanel {
     const record = appearance.get(this.guid);
     this.hideLabelCheckbox.checked = !!record?.hideLabel;
     this.resetButton.disabled = !record?.icon;
-    this.preview.src = record?.icon || this.defaultPreviewSrc();
+    this.showPreview(
+      record?.icon || (this.uri ? `page-icon:${this.uri}` : null)
+    ).catch(console.error);
   }
 
-  defaultPreviewSrc() {
-    return this.uri
-      ? `page-icon:${this.uri}`
+  showBuiltinPreview() {
+    this.preview.src = this.uri
+      ? "chrome://global/skin/icons/defaultFavicon.svg"
       : "chrome://global/skin/icons/folder.svg";
+    this.preview.hidden = false;
+    this.previewCanvas.hidden = true;
+  }
+
+  async showPreview(src) {
+    const token = (this.previewToken = {});
+    if (!src) {
+      this.showBuiltinPreview();
+      return;
+    }
+
+    const host =
+      Services.wm.getMostRecentWindow(BROWSER_WINDOW_TYPE) ??
+      Services.appShell.hiddenDOMWindow;
+    const image = new host.Image();
+    image.src = src;
+    try {
+      await image.decode();
+    } catch (e) {
+      if (token == this.previewToken && !this.destroyed) {
+        this.showBuiltinPreview();
+      }
+      return;
+    }
+    if (token != this.previewToken || this.destroyed) {
+      return;
+    }
+
+    const canvas = this.previewCanvas;
+    const pixels = Math.round(PREVIEW_SIZE * this.win.devicePixelRatio);
+    canvas.width = pixels;
+    canvas.height = pixels;
+    const context = canvas.getContext("2d");
+    context.clearRect(0, 0, pixels, pixels);
+    context.drawImage(image, 0, 0, pixels, pixels);
+    canvas.hidden = false;
+    this.preview.hidden = true;
   }
 
   async onChooseIcon() {
-    if (!this.guid) {
+    // The star panel is a popup, so the native file picker can close it and
+    // uninit the overlay before the user has chosen anything.
+    const guid = this.guid;
+    if (!guid) {
       return;
     }
     const dataUrl = await pickIconDataUrl(this.win);
-    if (!dataUrl || !this.guid) {
+    if (!dataUrl) {
       return;
     }
-    this.host.updateAppearance(this.guid, { icon: dataUrl });
+    this.host.updateAppearance(guid, { icon: dataUrl });
     this.refresh();
   }
 
