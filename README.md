@@ -106,15 +106,29 @@ build**.
 
 ## Installing
 
+`extensions.experiments.enabled` already defaults to `true` on Nightly and
+Developer Edition, so there is normally nothing to set for the experiment API
+itself. On an unbranded build you will need to turn it on yourself.
+
+### Permanently
+
+1. Run `npm run build`. This packages the last commit (not uncommitted edits)
+   into `privilege.xpi`.
+2. In `about:config`, set `xpinstall.signatures.required` to `false`, since the
+   XPI is unsigned.
+3. In `about:addons`, open the gear menu, choose **Install Add-on From File…**,
+   and pick `privilege.xpi`.
+
+Installing a newer build over it keeps your customizations, because storage is
+keyed to the add-on's fixed ID.
+
+### Temporarily, while iterating
+
 1. Go to `about:debugging#/runtime/this-firefox`.
 2. Click **Load Temporary Add-on** and pick this directory's `manifest.json`.
 
-`extensions.experiments.enabled` already defaults to `true` on Nightly and
-Developer Edition, so there is normally nothing to set in `about:config`. On an
-unbranded build you will need to turn it on yourself.
-
-Temporary add-ons are removed on restart, which is what you want while
-iterating.
+Temporary add-ons are removed on restart, and pick up source edits with a
+single **Reload**.
 
 ## Tests
 

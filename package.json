@@ -6,6 +6,7 @@
   "type": "module",
   "license": "MPL-2.0",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "build": "git archive --format=zip --output=privilege.xpi HEAD manifest.json LICENSE icons src experiments"
   }
 }
