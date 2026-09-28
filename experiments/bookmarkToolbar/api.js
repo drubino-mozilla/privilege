@@ -520,13 +520,15 @@ class AppearancePanel {
     const iconRow = this.xul("hbox", { class: ROW_CLASS, align: "center" });
 
     // Built-in chrome:// icons. These paint with context-fill, which is black
-    // unless the element opts in, and so near-invisible in dark mode.
-    this.preview = this.xul("image", { class: "privilege-icon-preview" });
-    this.preview.style.setProperty(
-      "-moz-context-properties",
-      "fill, fill-opacity"
-    );
-    this.preview.style.setProperty("fill", "currentColor");
+    // without -moz-context-properties, and that can't be set from script
+    // because CSSOM only accepts properties enabled for web content. Using the
+    // icon as a mask over currentColor gets the same result with standard CSS.
+    this.preview = this.doc.createElementNS(HTML_NS, "div");
+    this.preview.className = "privilege-icon-preview";
+    this.preview.style.backgroundColor = "currentColor";
+    this.preview.style.maskPosition = "center";
+    this.preview.style.maskSize = "contain";
+    this.preview.style.maskRepeat = "no-repeat";
 
     // Everything else. bookmarkProperties.xhtml has a `default-src chrome:`
     // CSP, which blocks data: and page-icon: images outright, so those are
@@ -656,9 +658,10 @@ class AppearancePanel {
   }
 
   showBuiltinPreview() {
-    this.preview.src = this.uri
+    const src = this.uri
       ? "chrome://global/skin/icons/defaultFavicon.svg"
       : "chrome://global/skin/icons/folder.svg";
+    this.preview.style.maskImage = `url("${src}")`;
     this.preview.hidden = false;
     this.previewCanvas.hidden = true;
   }
