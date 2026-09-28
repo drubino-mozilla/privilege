@@ -29,9 +29,14 @@ How it decides:
    less) that clears a 3:1 contrast ratio against the background. 3:1 is
    WCAG 2.1 SC 1.4.11, the non-text threshold; the 4.5:1 text bar is the wrong
    standard for a 16px glyph.
-4. If less than 40% of the ink is distinguishable, try each candidate backdrop
-   and keep the one that recovers the most ink. If no candidate is a meaningful
-   improvement, leave the icon alone rather than add decoration for nothing.
+4. If less than 40% of the ink is distinguishable, grade a backdrop from the
+   toolbar color toward white and, separately, toward dark, stopping each at
+   the first shade where over 40% of the ink clears 4:1. Aiming past 3:1 keeps
+   the patch from looking borderline. Keep whichever of the two sits closer to
+   the toolbar, so the patch is as subtle as it can be while still working.
+   If 4:1 is out of reach, settle for 3:1; if even that fails and no shade is a
+   meaningful improvement, leave the icon alone rather than add decoration for
+   nothing.
 
 The backdrop is applied as `background-color` plus a spread-only `box-shadow` on
 the 16x16 icon box, which extends the patch past the icon without disturbing
