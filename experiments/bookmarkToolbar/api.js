@@ -760,12 +760,14 @@ class ToolbarWatcher {
 
     this.onWindowChanged = this.onWindowChanged.bind(this);
 
-    this.windowListener = {
-      onOpenWindow: appWindow => {
-        const win = appWindow.docShell.domWindow;
-        win.addEventListener("load", () => this.track(win), { once: true });
-      },
-      onCloseWindow: () => {},
+    // Waiting for delayed startup rather than "load" also covers the cold-start
+    // case: the add-on can start while the first window is still loading, so
+    // it is already enumerable but not yet trackable, and it will never fire a
+    // window-opened notification.
+    this.windowReadyObserver = win => {
+      if (win) {
+        this.track(win);
+      }
     };
 
     this.faviconObserver = () => {
@@ -797,10 +799,17 @@ class ToolbarWatcher {
       return;
     }
     this.running = true;
+    // Registered before enumerating so a window finishing startup in between
+    // is not missed; track() ignores windows it already has.
+    Services.obs.addObserver(
+      this.windowReadyObserver,
+      "browser-delayed-startup-finished"
+    );
     for (const win of Services.wm.getEnumerator(BROWSER_WINDOW_TYPE)) {
-      this.track(win);
+      if (win.gBrowserInit?.delayedStartupFinished) {
+        this.track(win);
+      }
     }
-    Services.wm.addListener(this.windowListener);
     Services.obs.addObserver(this.faviconObserver, "places-favicons-expired");
     Services.obs.addObserver(this.documentObserver, "document-element-inserted");
   }
@@ -810,7 +819,10 @@ class ToolbarWatcher {
       return;
     }
     this.running = false;
-    Services.wm.removeListener(this.windowListener);
+    Services.obs.removeObserver(
+      this.windowReadyObserver,
+      "browser-delayed-startup-finished"
+    );
     Services.obs.removeObserver(this.faviconObserver, "places-favicons-expired");
     Services.obs.removeObserver(
       this.documentObserver,
