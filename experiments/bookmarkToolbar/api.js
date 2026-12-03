@@ -22,6 +22,7 @@ const PREVIEW_SIZE = 16;
 const STYLED_ATTR = "privilege-styled";
 const ROW_CLASS = "privilege-appearance-row";
 const ICON_SELECTOR = ".toolbarbutton-icon";
+const ICON_IMAGE_SELECTOR = ".toolbarbutton-icon-image";
 const TEXT_SELECTOR = ".toolbarbutton-text";
 
 // Used only when a theme paints the toolbar with an image and leaves every
@@ -134,6 +135,17 @@ async function getEffectiveIconInfo(guid, url) {
 // Styling toolbar items
 // ---------------------------------------------------------------------------
 
+/**
+ * The element that actually draws a toolbar item's icon. Since bug 2084655,
+ * .toolbarbutton-icon is a box that keeps the background and radius, and the
+ * 16px sizing lives on an inner .toolbarbutton-icon-image. Replacing the box's
+ * content would discard that sizing and show a custom icon at full size.
+ * Earlier builds have no inner image, so the icon is its own image.
+ */
+function iconImageOf(icon) {
+  return icon?.querySelector(ICON_IMAGE_SELECTOR) ?? icon;
+}
+
 function clearItemStyles(child) {
   const icon = child.querySelector(ICON_SELECTOR);
   const text = child.querySelector(TEXT_SELECTOR);
@@ -146,6 +158,7 @@ function clearItemStyles(child) {
   ]) {
     icon?.style.removeProperty(property);
   }
+  iconImageOf(icon)?.style.removeProperty("content");
   for (const property of [
     "width",
     "min-width",
@@ -187,12 +200,13 @@ function applyItemStyles(child, state) {
       icon.style.removeProperty("box-shadow");
     }
 
+    const image = iconImageOf(icon);
     if (state.icon) {
       // Element replacement outranks the `src` the toolbar inherits from the
       // item's `image` attribute, so this survives every rebuild path.
-      icon.style.setProperty("content", cssUrl(state.icon), "important");
+      image.style.setProperty("content", cssUrl(state.icon), "important");
     } else {
-      icon.style.removeProperty("content");
+      image.style.removeProperty("content");
     }
 
     // The 4px gap after the icon keys off the label *attribute*, not whether
